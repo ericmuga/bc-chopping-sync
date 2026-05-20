@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run *)",
+      "Bash(Get-Content C:\\\\Users\\\\EMuga\\\\.claude\\\\projects\\\\f--applications-bc-sync-service\\\\1f06a5ad-3e8a-4cde-b7da-38514d7e9474\\\\tool-results\\\\bld77yx39.txt -Tail 20)"
+    ]
+  }
+}

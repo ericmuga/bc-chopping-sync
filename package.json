@@ -1,0 +1,16 @@
+{
+  "name": "bc-sync-service",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "sync-bc": "node src/bcSync/index.js",
+    "sync-bc-once": "node src/bcSync/index.js --run-once",
+    "sync-bc-reset": "node src/bcSync/index.js --reset-from=2026-05-18"
+  },
+  "dependencies": {
+    "dotenv": "^16.0.0",
+    "mssql": "^10.0.0",
+    "node-cron": "^3.0.0",
+    "winston": "^3.0.0"
+  }
+}
