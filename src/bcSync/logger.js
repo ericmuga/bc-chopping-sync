@@ -3,7 +3,9 @@ import winston from 'winston';
 export const logger = winston.createLogger({
   level: 'info',
   format: winston.format.combine(
-    winston.format.timestamp(),
+    winston.format.timestamp({
+      format: () => new Date().toLocaleString('sv-SE', { timeZone: 'Africa/Nairobi' }),
+    }),
     winston.format.printf(({ timestamp, level, message }) => {
       return `${timestamp} [${level.toUpperCase()}] ${message}`;
     })
