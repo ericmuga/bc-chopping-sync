@@ -1,6 +1,10 @@
 import { connectWms, connectBc, sql } from './db.js';
 import { logger } from './logger.js';
-import { BC_HEADER_TABLE, BC_LINE_TABLE } from './constants.js';
+import { BC_HEADER_TABLE, BC_LINE_TABLE, PC_UOM_ITEMS } from './constants.js';
+
+// Force specific items to be relayed to BC with a UOM of PC instead of KG
+const resolveUom = (itemNo, uom) =>
+  PC_UOM_ITEMS.has(itemNo) ? 'PC' : (uom || 'KG');
 const BATCH_SIZE_ORDERS = 400;
 
 const syncOrders = async (wmsPool, bcPool) => {
@@ -81,7 +85,24 @@ const syncOrders = async (wmsPool, bcPool) => {
   const headers = headersResult.recordset;
   const lines = linesResult.recordset;
 
-  const headerByOrder = new Map(headers.map(h => [h.production_order_no, h]));
+  const headerByOrder = new Map();
+  const headerIdsByOrder = new Map();
+  for (const h of headers) {
+    if (!headerByOrder.has(h.production_order_no)) {
+      headerByOrder.set(h.production_order_no, h);
+    }
+    if (!headerIdsByOrder.has(h.production_order_no)) {
+      headerIdsByOrder.set(h.production_order_no, []);
+    }
+    headerIdsByOrder.get(h.production_order_no).push(h.id);
+  }
+
+  for (const [orderNo, ids] of headerIdsByOrder.entries()) {
+    if (ids.length > 1) {
+      logger.warn(`Duplicate WMS headers for ${orderNo}; only one header will be inserted to BC`);
+    }
+  }
+
   const linesByOrder = new Map();
   for (const l of lines) {
     if (!linesByOrder.has(l.production_order_no)) linesByOrder.set(l.production_order_no, []);
@@ -126,20 +147,11 @@ const syncOrders = async (wmsPool, bcPool) => {
 
       if (h) {
         try {
-          const exists = await bcPool.request()
-            .input('no', sql.NVarChar, h.production_order_no)
-            .query(`
-              SELECT 1
-              FROM ${BC_HEADER_TABLE}
-              WHERE [Production Order No_] = @no
-            `);
-
-          if (exists.recordset.length === 0) {
-            await bcPool.request()
+          const insertResult = await bcPool.request()
               .input('no', sql.NVarChar, h.production_order_no)
               .input('item', sql.NVarChar, h.item_no)
               .input('qty', sql.Decimal(18, 4), Number(h.quantity))
-              .input('uom', sql.NVarChar, h.uom || 'KG')
+              .input('uom', sql.NVarChar, resolveUom(h.item_no, h.uom))
               .input('loc', sql.NVarChar, h.location_code)
               .input('bin', sql.NVarChar, h.bin_code || '')
               .input('user', sql.NVarChar, h.created_by || 'wms_sync')
@@ -161,19 +173,24 @@ const syncOrders = async (wmsPool, bcPool) => {
                   [Date Time],
                   [Status]
                 )
-                VALUES (
+                SELECT
                   @no, @item, @qty, @uom, @loc, @bin,
                   @user, @lineNo, @routing, @date, @status
+                WHERE NOT EXISTS (
+                  SELECT 1
+                  FROM ${BC_HEADER_TABLE} WITH (UPDLOCK, HOLDLOCK)
+                  WHERE [Production Order No_] = @no
                 )
               `);
 
+          if ((insertResult.rowsAffected?.[0] || 0) > 0) {
             headersInserted++;
             logger.info(`Inserted header ${h.production_order_no}`);
           } else {
             logger.info(`Header already exists in BC: ${h.production_order_no}`);
           }
 
-          processedHeaderIds.push(h.id);
+          processedHeaderIds.push(...(headerIdsByOrder.get(orderNo) || [h.id]));
         } catch (err) {
           logger.error(`Header insert failed ${h.production_order_no}: ${err.message}`);
         }
@@ -182,23 +199,12 @@ const syncOrders = async (wmsPool, bcPool) => {
       const orderLines = linesByOrder.get(orderNo) || [];
       for (const l of orderLines) {
         try {
-          const exists = await bcPool.request()
-            .input('no', sql.NVarChar, l.production_order_no)
-            .input('line', sql.Int, l.line_no)
-            .query(`
-              SELECT 1
-              FROM ${BC_LINE_TABLE}
-              WHERE [Production Order No_] = @no
-                AND [Line No_] = @line
-            `);
-
-          if (exists.recordset.length === 0) {
-            await bcPool.request()
+          const insertResult = await bcPool.request()
               .input('no', sql.NVarChar, l.production_order_no)
               .input('line', sql.Int, l.line_no)
               .input('item', sql.NVarChar, l.item_no)
               .input('qty', sql.Decimal(18, 4), Number(l.quantity))
-              .input('uom', sql.NVarChar, l.uom || 'KG')
+              .input('uom', sql.NVarChar, resolveUom(l.item_no, l.uom))
               .input('loc', sql.NVarChar, l.location_code)
               .input('bin', sql.NVarChar, l.bin_code || '')
               .input('entry', sql.Int, l.entry_type)
@@ -221,12 +227,18 @@ const syncOrders = async (wmsPool, bcPool) => {
                   [Error],
                   [Error Message]
                 )
-                VALUES (
+                SELECT
                   @no, @line, @item, @qty, @uom, @loc, @bin,
                   @entry, @date, @user, @status, 0, ''
+                WHERE NOT EXISTS (
+                  SELECT 1
+                  FROM ${BC_LINE_TABLE} WITH (UPDLOCK, HOLDLOCK)
+                  WHERE [Production Order No_] = @no
+                    AND [Line No_] = @line
                 )
               `);
 
+          if ((insertResult.rowsAffected?.[0] || 0) > 0) {
             linesInserted++;
             logger.info(`Inserted line ${l.production_order_no}/${l.line_no}`);
           } else {
